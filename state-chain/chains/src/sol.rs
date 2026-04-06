@@ -639,7 +639,7 @@ pub fn decode_sol_instruction_data(
 
 			let token_mint_pubkey: SolAddress = instruction
 				.accounts
-				.get(sol_tx_core::consts::X_SWAP_TOKEN_FROM_TOKEN_ACC_IDX as usize)
+				.get(sol_tx_core::consts::X_SWAP_TOKEN_MINT_ACC_IDX as usize)
 				.ok_or("Invalid accounts in SolInstruction")?
 				.pubkey
 				.into();
