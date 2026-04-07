@@ -878,6 +878,12 @@ pub trait CustomApi {
 		&self,
 		at: Option<state_chain_runtime::Hash>,
 	) -> RpcResult<Vec<(state_chain_runtime::AccountId, String)>>;
+	#[method(name = "accounts_info")]
+	fn cf_accounts_info(
+		&self,
+		account_ids: Vec<state_chain_runtime::AccountId>,
+		at: Option<state_chain_runtime::Hash>,
+	) -> RpcResult<Vec<RpcAccountInfoWrapper>>;
 	#[method(name = "account_info")]
 	fn cf_account_info(
 		&self,
@@ -1888,6 +1894,224 @@ where
 				quote_asset,
 				price: api.cf_pool_price_v2(hash, base_asset, quote_asset)??,
 			})
+		})
+	}
+
+	fn cf_accounts_info(
+		&self,
+		account_ids: Vec<state_chain_runtime::AccountId>,
+		at: Option<state_chain_runtime::Hash>,
+	) -> RpcResult<Vec<RpcAccountInfoWrapper>> {
+
+		self.rpc_backend.with_versioned_runtime_api(at, |api, hash, api_version| {
+
+			let on_single_account = |account_id: state_chain_runtime::AccountId| {
+				if api_version < 7 {
+					use account_info_before_api_v7::RpcAccountInfo as RpcAccountInfoLegacy;
+					let balance = api.cf_account_flip_balance(hash, &account_id)?;
+					#[expect(deprecated)]
+					let asset_balances: AssetMap<_> =
+						api.cf_free_balances_before_version_16(hash, account_id.clone())?.into();
+
+					Ok::<_, CfApiError>(RpcAccountInfoWrapper::from(
+						match api
+							.cf_account_role(hash, account_id.clone())?
+							.unwrap_or(AccountRole::Unregistered)
+						{
+							AccountRole::Unregistered =>
+								RpcAccountInfoLegacy::unregistered(balance, asset_balances),
+							AccountRole::Broker => {
+								let info = if api_version < 3 {
+									#[expect(deprecated)]
+									api.cf_broker_info_before_version_3(hash, account_id.clone())?
+										.into()
+								} else {
+									#[expect(deprecated)]
+									api.cf_broker_info_before_version_10(hash, account_id.clone())?
+								};
+
+								RpcAccountInfoLegacy::broker(info, balance)
+							},
+							AccountRole::LiquidityProvider => RpcAccountInfoLegacy::lp(
+								#[expect(deprecated)]
+								api.cf_liquidity_provider_info_before_version_9(
+									hash,
+									account_id.clone(),
+								)?
+								.into(),
+								api.cf_network_environment(hash)?,
+								balance,
+							),
+							AccountRole::Validator => {
+								#[expect(deprecated)]
+								let info = api.cf_validator_info_before_version_7(hash, &account_id)?;
+
+								RpcAccountInfoLegacy::validator(info)
+							},
+							// No other roles existed before v7
+							_ =>
+								return Err(CfApiError::ErrorObject(ErrorObject::owned(
+									ErrorCode::InvalidParams.code(),
+									"Unknown Account Role.",
+									None::<()>,
+								))),
+						},
+					))
+				} else {
+					let role = api
+						.cf_account_role(hash, account_id.clone())?
+						.unwrap_or(AccountRole::Unregistered);
+
+					let common_items = if api_version < 16 {
+						#[expect(deprecated)]
+						api.cf_common_account_info_before_version_16(hash, &account_id)?.into()
+					} else {
+						api.cf_common_account_info(hash, &account_id)?
+					}
+					.try_map_balances(TryInto::try_into)
+					.map_err(|_| {
+						CfApiError::ErrorObject(ErrorObject::owned(
+							ErrorCode::InternalError.code(),
+							"Unable to convert balances.",
+							None::<()>,
+						))
+					})?;
+
+					Ok(RpcAccountInfoWrapper {
+						common_items,
+						role_specific: match role {
+							AccountRole::Unregistered => RpcAccountInfo::Unregistered {},
+							AccountRole::Broker => {
+								let BrokerInfo {
+									earned_fees,
+									btc_vault_deposit_address,
+									affiliates,
+									bound_fee_withdrawal_address,
+									..
+								} = if api_version < 10 {
+									#[expect(deprecated)]
+									api.cf_broker_info_before_version_10(hash, account_id.clone())?
+										.into()
+								} else {
+									let network = api.cf_network_environment(hash)?.into();
+									if api_version < 15 {
+										#[expect(deprecated)]
+										api.cf_broker_info_before_version_15(hash, account_id.clone())?
+											.into()
+									} else {
+										api.cf_broker_info(hash, account_id.clone())?
+									}
+									.map(|pubkey| pubkey.to_address(&network))
+								};
+								RpcAccountInfo::Broker {
+									earned_fees: AssetMap::from_iter_or_default(
+										earned_fees.into_iter().map(|(k, v)| (k, v.into())),
+									),
+									affiliates: affiliates.into_iter().map(Into::into).collect(),
+									btc_vault_deposit_address,
+									bound_fee_withdrawal_address,
+								}
+							},
+							AccountRole::LiquidityProvider => {
+								#[expect(deprecated)]
+								let LiquidityProviderInfo {
+									refund_addresses,
+									earned_fees,
+									boost_balances,
+									lending_positions,
+									collateral_balances,
+									..
+								} = if api_version < 9 {
+									api.cf_liquidity_provider_info_before_version_9(
+										hash,
+										account_id.clone(),
+									)?
+									.into()
+								} else if api_version < 16 {
+									#[expect(deprecated)]
+									api.cf_liquidity_provider_info_before_version_16(
+										hash,
+										account_id.clone(),
+									)?
+									.into()
+								} else {
+									api.cf_liquidity_provider_info(hash, account_id)?
+								};
+
+								let network = api.cf_network_environment(hash)?;
+								RpcAccountInfo::LiquidityProvider {
+									refund_addresses: refund_addresses
+										.into_iter()
+										.map(|(chain, address)| {
+											(chain, address.map(|a| a.to_humanreadable(network)))
+										})
+										.collect(),
+									earned_fees: earned_fees
+										.iter()
+										.map(|(asset, balance)| (asset, (*balance).into()))
+										.collect(),
+									boost_balances: boost_balances
+										.iter()
+										.map(|(asset, infos)| {
+											(asset, infos.iter().map(|info| info.into()).collect())
+										})
+										.collect(),
+									lending_positions: lending_positions
+										.into_iter()
+										.map(|pos| LendingPosition {
+											asset: pos.asset,
+											total_amount: pos.total_amount.into(),
+											available_amount: pos.available_amount.into(),
+										})
+										.collect(),
+									collateral_balances: collateral_balances
+										.into_iter()
+										.map(|(asset, amount)| AssetAndAmount {
+											asset,
+											amount: amount.into(),
+										})
+										.collect(),
+								}
+							},
+							AccountRole::Validator => {
+								let ValidatorInfo {
+									last_heartbeat,
+									reputation_points,
+									keyholder_epochs,
+									is_current_authority,
+									#[expect(deprecated)]
+									is_current_backup,
+									is_qualified,
+									is_online,
+									is_bidding,
+									apy_bp,
+									operator,
+									..
+								} = api.cf_validator_info(hash, &account_id)?;
+								RpcAccountInfo::Validator {
+									last_heartbeat,
+									reputation_points,
+									keyholder_epochs,
+									is_current_authority,
+									is_current_backup,
+									is_qualified,
+									is_online,
+									is_bidding,
+									apy_bp,
+									operator,
+								}
+							},
+							AccountRole::Operator => RpcAccountInfo::Operator {
+								info: api
+									.cf_operator_info(hash, &account_id)?
+									.map_amounts(NumberOrHex::from),
+							},
+						},
+					})
+				}
+			};
+
+			account_ids.into_iter().map(on_single_account).collect()
 		})
 	}
 

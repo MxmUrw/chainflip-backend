@@ -6,6 +6,14 @@ import { runWithTimeoutAndExit } from 'shared/utils';
 import { globalLogger as logger } from 'shared/utils/logger';
 
 type RpcAccountEntry = [accountId: string, vanityName: string];
+type BatchMode = 'json-rpc' | 'native';
+
+type JsonRpcRequest = {
+  jsonrpc: '2.0';
+  id: number;
+  method: string;
+  params: unknown[];
+};
 
 type JsonRpcBatchRequest = {
   jsonrpc: '2.0';
@@ -37,16 +45,60 @@ type JsonRpcBatchResult<Result> = {
   responseBytes: number;
 };
 
+type JsonRpcCallResult<Result> = {
+  result: Result;
+  responseBytes: number;
+};
+
 const args = minimist(process.argv.slice(2), {
-  string: ['endpoint'],
+  string: ['endpoint', 'mode'],
   default: {
     endpoint: process.env.STATE_CHAIN_ENDPOINT ?? lpApiEndpoint,
+    mode: 'json-rpc',
     timeout: 120,
   },
 });
 
 function elapsedMilliseconds(startNs: bigint): number {
   return Number(process.hrtime.bigint() - startNs) / 1_000_000;
+}
+
+async function callJsonRpc<Result>(
+  endpoint: string,
+  request: JsonRpcRequest,
+): Promise<JsonRpcCallResult<Result>> {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw new Error(`JSON-RPC request failed with HTTP ${response.status}`);
+  }
+
+  const responseText = await response.text();
+  const responseBytes = Buffer.byteLength(responseText, 'utf8');
+  const data: unknown = JSON.parse(responseText) as unknown;
+
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    throw new Error('Expected a single JSON-RPC response object.');
+  }
+
+  const jsonRpcResponse = data as JsonRpcBatchResponse<Result>;
+  if ('error' in jsonRpcResponse) {
+    throw new Error(
+      `JSON-RPC request failed: [${jsonRpcResponse.error.code}] ${jsonRpcResponse.error.message}`,
+    );
+  }
+
+  return {
+    result: jsonRpcResponse.result,
+    responseBytes,
+  };
 }
 
 async function batchJsonRpc<Result>(
@@ -82,6 +134,11 @@ async function batchJsonRpc<Result>(
 
 async function main(): Promise<void> {
   const endpoint = String(args.endpoint);
+  const mode = String(args.mode) as BatchMode;
+
+  if (mode !== 'json-rpc' && mode !== 'native') {
+    throw new Error(`Invalid mode: ${mode}. Expected one of: json-rpc, native`);
+  }
 
   logger.info(`Fetching accounts from ${endpoint}`);
   const accountsStart = process.hrtime.bigint();
@@ -89,6 +146,39 @@ async function main(): Promise<void> {
   const accountsElapsedMs = elapsedMilliseconds(accountsStart);
 
   logger.info(`Fetched ${accounts.length} accounts in ${accountsElapsedMs.toFixed(2)} ms`);
+  logger.info(`Using ${mode} account info mode`);
+
+  const accountIds = accounts.map(([accountId]) => accountId);
+
+  if (mode === 'native') {
+    const request = {
+      jsonrpc: '2.0' as const,
+      id: 1,
+      method: 'cf_accounts_info',
+      params: [accountIds],
+    };
+
+    const payloadBytes = Buffer.byteLength(JSON.stringify(request), 'utf8');
+    logger.info(
+      `Sending native cf_accounts_info request for ${accountIds.length} accounts (${payloadBytes} bytes)`,
+    );
+
+    const batchStart = process.hrtime.bigint();
+    const { result, responseBytes } = await callJsonRpc<unknown[]>(endpoint, request);
+    const batchElapsedMs = elapsedMilliseconds(batchStart);
+
+    logger.info(`Request completed in ${batchElapsedMs.toFixed(2)} ms`);
+    logger.info(`Returned ${result.length}/${accountIds.length} account_info records`);
+    logger.info(`Batch response size: ${responseBytes} bytes`);
+    logger.info(`Average batch time per account: ${(batchElapsedMs / accountIds.length).toFixed(2)} ms`);
+
+    if (result.length !== accountIds.length) {
+      logger.warn(`Expected ${accountIds.length} account_info records but received ${result.length}`);
+    }
+
+    logger.info('Native cf_accounts_info request succeeded');
+    return;
+  }
 
   const requestById = new Map<number, string>();
   const batchRequests = accounts.map(([accountId], index) => {
