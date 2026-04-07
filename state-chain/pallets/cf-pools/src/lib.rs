@@ -1577,9 +1577,11 @@ impl<T: Config> Pallet<T> {
 		// Note that we read one pool at a time to optimise memory usage.
 		for asset_pair in Pools::<T>::iter_keys().collect::<Vec<_>>() {
 			let mut pool = Pools::<T>::get(asset_pair).unwrap();
+			let mut pool_mutated = false;
 
 			if let Some(range_orders_cache) = pool.range_orders_cache.get(lp).cloned() {
 				for (id, range) in range_orders_cache.iter() {
+					pool_mutated = true;
 					Self::inner_update_range_order(
 						&mut pool,
 						lp,
@@ -1607,6 +1609,7 @@ impl<T: Config> Pallet<T> {
 				.collect::<Vec<_>>()
 			{
 				for (id, tick) in limit_orders_cache {
+					pool_mutated = true;
 					Self::sweep_limit_order(
 						&mut pool,
 						lp,
@@ -1618,7 +1621,9 @@ impl<T: Config> Pallet<T> {
 				}
 			}
 
-			Pools::<T>::insert(asset_pair, pool);
+			if pool_mutated {
+				Pools::<T>::insert(asset_pair, pool);
+			}
 		}
 
 		Ok(())
