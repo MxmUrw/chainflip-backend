@@ -197,7 +197,10 @@ decl_runtime_apis!(
 		fn cf_liquidity_provider_info(
 			account_id: AccountId32,
 		) -> before_version_16::LiquidityProviderInfo;
-		fn cf_liquidity_provider_info(account_id: AccountId32) -> LiquidityProviderInfo;
+		fn cf_liquidity_provider_info(
+			account_id: AccountId32,
+			should_sweep: bool,
+		) -> LiquidityProviderInfo;
 		#[changed_in(3)]
 		fn cf_broker_info(account_id: AccountId32) -> before_version_3::BrokerInfo;
 		#[changed_in(10)]
@@ -380,5 +383,6 @@ decl_runtime_apis!(
 		fn cf_ingress_egress_events(
 			chain: ForeignChain,
 		) -> Result<RawWitnessedEvents, DispatchErrorWithMessage>;
+		fn cf_accounts_info_in_runtime(account_ids: Vec<AccountId32>, just_balances: bool) -> Vec<AccountInfoForRpc>;
 	}
 );

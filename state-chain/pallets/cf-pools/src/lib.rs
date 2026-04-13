@@ -1147,6 +1147,10 @@ impl<T: Config> PoolApi for Pallet<T> {
 		Self::inner_sweep(who)
 	}
 
+	fn sweep_all() -> Result<(), DispatchError> {
+		Self::inner_sweep_all()
+	}
+
 	fn open_order_count(
 		who: &Self::AccountId,
 		asset_pair: &PoolPairsMap<Asset>,
@@ -1568,6 +1572,65 @@ impl<T: Config> Pallet<T> {
 			fee_hundredth_pips,
 			initial_price,
 		});
+
+		Ok(())
+	}
+
+	fn inner_sweep_all() -> DispatchResult {
+		// Collect to avoid undefined behaviour (See StorageMap::iter_keys documentation).
+		// Note that we read one pool at a time to optimise memory usage.
+		for asset_pair in Pools::<T>::iter_keys().collect::<Vec<_>>() {
+			let mut pool = Pools::<T>::get(asset_pair).unwrap();
+			let mut pool_mutated = false;
+
+			for (lp, range_orders_cache) in &pool.range_orders_cache.clone() {
+				for (id, range) in range_orders_cache.iter() {
+					pool_mutated = true;
+					Self::inner_update_range_order(
+						&mut pool,
+						&lp,
+						&asset_pair,
+						*id,
+						range.clone(),
+						IncreaseOrDecrease::Decrease(range_orders::Size::Liquidity {
+							liquidity: 0,
+						}),
+						NoOpStatus::Error,
+					)?;
+				}
+			}
+
+			for (lp, assets, limit_orders_cache) in pool
+				.limit_orders_cache
+				.clone()
+				.as_ref()
+				.into_iter()
+				.flat_map(|(assets, limit_orders_cache)| {
+					limit_orders_cache.iter().map(move |(lp, limit_orders_cache)| (lp, assets, limit_orders_cache))
+					// limit_orders_cache
+					// 	.get(lp)
+					// 	.cloned()
+					// 	.map(|limit_orders_cache| (assets, limit_orders_cache))
+				})
+				.collect::<Vec<_>>()
+			{
+				for (id, tick) in limit_orders_cache {
+					pool_mutated = true;
+					Self::sweep_limit_order(
+						&mut pool,
+						lp,
+						&asset_pair,
+						assets.sell_order(),
+						*id,
+						*tick,
+					)?;
+				}
+			}
+
+			if pool_mutated {
+				Pools::<T>::insert(asset_pair, pool);
+			}
+		}
 
 		Ok(())
 	}

@@ -476,10 +476,10 @@ where
 	}
 
 	fn free_balances(who: &Self::AccountId) -> AssetMap<AssetAmount> {
-		let role = T::AccountRoleRegistry::account_role(who);
-		if role == AccountRole::LiquidityProvider || role == AccountRole::Unregistered {
-			let _ = T::PoolApi::sweep(who);
-		}
+		// let role = T::AccountRoleRegistry::account_role(who);
+		// if role == AccountRole::LiquidityProvider || role == AccountRole::Unregistered {
+		// 	let _ = T::PoolApi::sweep(who);
+		// }
 		AssetMap::from_fn(|asset| FreeBalances::<T>::get(who, asset))
 	}
 

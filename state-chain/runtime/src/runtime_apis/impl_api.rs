@@ -779,12 +779,12 @@ impl_runtime_apis! {
 			account_id: &AccountId,
 		) -> RpcAccountInfoCommonItems<FlipBalance> {
 			let flip_account = pallet_cf_flip::Account::<Runtime>::get(account_id);
-			let upcoming_delegation_status = pallet_cf_validator::DelegationChoice::<Runtime>::get(account_id)
-				.map(|(operator, max_bid)| DelegationInfo { operator, bid: core::cmp::min(flip_account.total(), max_bid) });
-			let current_delegation_status = pallet_cf_validator::DelegationSnapshots::<Runtime>::iter_prefix(Validator::current_epoch())
-				.find_map(|(operator, snapshot)| snapshot.delegators.get(account_id).map(|&bid|
-					DelegationInfo { operator, bid }
-				));
+			// let upcoming_delegation_status = pallet_cf_validator::DelegationChoice::<Runtime>::get(account_id)
+			// 	.map(|(operator, max_bid)| DelegationInfo { operator, bid: core::cmp::min(flip_account.total(), max_bid) });
+			// let current_delegation_status = pallet_cf_validator::DelegationSnapshots::<Runtime>::iter_prefix(Validator::current_epoch())
+			// 	.find_map(|(operator, snapshot)| snapshot.delegators.get(account_id).map(|&bid|
+			// 		DelegationInfo { operator, bid }
+			// 	));
 
 			RpcAccountInfoCommonItems {
 				vanity_name: pallet_cf_account_roles::VanityNames::<Runtime>::get().get(account_id)
@@ -799,8 +799,8 @@ impl_runtime_apis! {
 				).map(|redemption| redemption.redeem_amount).unwrap_or_default(),
 				bound_redeem_address: pallet_cf_funding::BoundRedeemAddress::<Runtime>::get(account_id),
 				restricted_balances: pallet_cf_funding::RestrictedBalances::<Runtime>::get(account_id),
-				current_delegation_status,
-				upcoming_delegation_status,
+				current_delegation_status: None,
+				upcoming_delegation_status: None,
 			}
 		}
 		fn cf_validator_info(account_id: &AccountId) -> ValidatorInfo {
@@ -1107,12 +1107,15 @@ impl_runtime_apis! {
 
 		fn cf_liquidity_provider_info(
 			account_id: AccountId,
+			should_sweep: bool,
 		) -> LiquidityProviderInfo {
 			let refund_addresses = ForeignChain::iter().map(|chain| {
 				(chain, pallet_cf_lp::LiquidityRefundAddress::<Runtime>::get(&account_id, chain))
 			}).collect();
 
-			LiquidityPools::sweep(&account_id).unwrap();
+			if should_sweep {
+				LiquidityPools::sweep(&account_id).unwrap();
+			}
 
 			LiquidityProviderInfo {
 				refund_addresses,
@@ -2031,6 +2034,34 @@ impl_runtime_apis! {
 
 		fn cf_ingress_egress_events(chain: ForeignChain) -> Result<RawWitnessedEvents, DispatchErrorWithMessage> {
 			witnessed_events::extract_witnessed_events(chain)
+		}
+
+		fn cf_accounts_info_in_runtime(account_ids: Vec<AccountId>, just_balances: bool) -> Vec<AccountInfoForRpc> {
+
+			<pallet_cf_pools::Pallet<Runtime> as PoolApi>::sweep_all();
+
+			let account_ids = if account_ids.len() == 0 {
+				Self::cf_accounts().into_iter().map(|(a,_b)| a).collect::<Vec<_>>()
+			} else {
+				account_ids
+			};
+
+			account_ids.into_iter().map(|account_id| {
+				let role = Self::cf_account_role(account_id.clone()).unwrap_or(AccountRole::Unregistered);
+				let common_items = Self::cf_common_account_info(&account_id);
+				let role_specific = if !just_balances {
+					match role {
+						AccountRole::Unregistered => AccountRoleInfo::Unregistered,
+						AccountRole::Broker => AccountRoleInfo::Broker(Self::cf_broker_info(account_id)),
+						AccountRole::LiquidityProvider => AccountRoleInfo::LiquidityProvider(Self::cf_liquidity_provider_info(account_id, false)),
+						AccountRole::Validator => AccountRoleInfo::Validator(Self::cf_validator_info(&account_id)),
+						AccountRole::Operator => AccountRoleInfo::Operator(Self::cf_operator_info(&account_id)),
+					}
+				} else {
+					AccountRoleInfo::Unregistered
+				};
+				AccountInfoForRpc { common_items, role: role_specific }
+			}).collect()
 		}
 	}
 }

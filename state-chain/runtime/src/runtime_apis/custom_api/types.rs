@@ -27,7 +27,7 @@ use cf_chains::{
 	Arbitrum, Bitcoin, Chain, ChainCrypto, Ethereum, ForeignChainAddress,
 };
 pub use cf_chains::{dot::PolkadotAccountId, sol::SolAddress, ChainEnvironment};
-use cf_primitives::{Asset, BroadcastId, EpochIndex, ForeignChain};
+use cf_primitives::{Asset, BroadcastId, EpochIndex, FlipBalance, ForeignChain};
 pub use cf_primitives::{AssetAmount, BasisPoints};
 use codec::{Decode, Encode};
 use ethereum_eip712::eip712::TypedData;
@@ -504,6 +504,21 @@ impl<AccountId, C> From<ChannelAction<AccountId, C>> for ChannelActionType {
 }
 
 pub type OpenedDepositChannels = (AccountId32, ChannelActionType, ChainAccounts);
+
+#[derive(Encode, Decode, TypeInfo)]
+pub struct AccountInfoForRpc {
+	pub common_items: RpcAccountInfoCommonItems<FlipBalance>,
+	pub role: AccountRoleInfo,
+}
+
+#[derive(Encode, Decode, TypeInfo)]
+pub enum AccountRoleInfo {
+	Unregistered,
+	Broker(BrokerInfo<<Bitcoin as Chain>::ChainAccount>),
+	LiquidityProvider(LiquidityProviderInfo),
+	Validator(ValidatorInfo),
+	Operator(OperatorInfo<FlipBalance>),
+}
 
 #[derive(Serialize, Deserialize, Encode, Decode, Eq, PartialEq, TypeInfo, Debug, Clone)]
 pub enum TransactionScreeningEvent<TxId, DepositDetails, Address> {

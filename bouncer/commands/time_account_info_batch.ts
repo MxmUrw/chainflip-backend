@@ -148,14 +148,17 @@ async function main(): Promise<void> {
   logger.info(`Fetched ${accounts.length} accounts in ${accountsElapsedMs.toFixed(2)} ms`);
   logger.info(`Using ${mode} account info mode`);
 
-  const accountIds = accounts.map(([accountId]) => accountId);
+  let newCount = Math.floor(accounts.length);
+  logger.info(`Requesting data for ${newCount} accounts`);
+  let accountIds = accounts.map(([accountId]) => accountId);
+  accountIds = accountIds.slice(0,newCount);
 
   if (mode === 'native') {
     const request = {
       jsonrpc: '2.0' as const,
       id: 1,
       method: 'cf_accounts_info',
-      params: [accountIds],
+      params: [accountIds, true],
     };
 
     const payloadBytes = Buffer.byteLength(JSON.stringify(request), 'utf8');
