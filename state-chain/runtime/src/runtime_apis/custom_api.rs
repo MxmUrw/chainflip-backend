@@ -383,6 +383,9 @@ decl_runtime_apis!(
 		fn cf_ingress_egress_events(
 			chain: ForeignChain,
 		) -> Result<RawWitnessedEvents, DispatchErrorWithMessage>;
-		fn cf_accounts_info_in_runtime(account_ids: Vec<AccountId32>, just_balances: bool) -> Vec<AccountInfoForRpc>;
+		fn cf_accounts_info_in_runtime(
+			account_ids: Vec<AccountId32>,
+			just_balances: bool,
+		) -> Vec<AccountInfoForRpc>;
 	}
 );

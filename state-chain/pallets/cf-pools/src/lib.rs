@@ -14,6 +14,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#![feature(never_type)]
+#![feature(trait_alias)]
+
 #![cfg_attr(not(feature = "std"), no_std)]
 use cf_amm::{
 	common::{AssetPair, PoolPairsMap, Side},
@@ -53,6 +56,87 @@ pub mod migrations;
 pub mod weights;
 pub use weights::WeightInfo;
 pub mod before_v13;
+
+
+use sp_std::collections::btree_map::BTreeMap;
+
+
+pub trait Container {
+	type Of<A>;
+}
+
+pub struct btreemap_with<Key> {
+	key: scale_info::prelude::marker::PhantomData<Key>,
+}
+
+impl<Key: Ord> Container for btreemap_with<Key> {
+	type Of<A> = BTreeMap<Key, A>;
+}
+
+impl<Key: Ord> Container for BTreeMap<Key, !> {
+	type Of<A> = BTreeMap<Key, A>;
+}
+
+pub trait HasKey {
+	type Key: 'static;
+}
+
+
+impl<Key: 'static> HasKey for BTreeMap<Key, !> {
+	type Key = Key;
+}
+
+
+
+
+
+pub trait Accessor<C: Container + HasKey> {
+	// fn access<'a, A: 'a, B>(
+	// 	&self,
+	// 	c: &'a C::Of<A>,
+	// 	f: impl (Fn(Key, &'a A) -> B) + 'static,
+	// ) -> impl Iterator<Item = B>;
+
+	fn iter_key_values_from<'a, A: 'a>(&self, c: &'a C::Of<A>) -> impl Iterator<Item = (&'a C::Key, &'a A)>;
+}
+
+struct GetEntry<Key>(Key);
+
+impl<Key: Ord + Clone + 'static> Accessor<btreemap_with<Key>> for GetEntry<Key> {
+	fn iter_key_values_from<'a, A: 'a>(
+		&self,
+		c: &'a BTreeMap<Key, A>,
+	) -> impl Iterator<Item = (&'a Key, &'a A)> {
+		c.get_key_value(&self.0).into_iter()
+	}
+}
+
+struct GetAll;
+
+impl<Key: Ord + 'static> Accessor<btreemap_with<Key>> for GetAll {
+	fn iter_key_values_from<'a, A: 'a>(
+		&self,
+		c: &'a BTreeMap<Key, A>,
+	) -> impl Iterator<Item = (&'a Key, &'a A)> {
+		c.iter()
+	}
+}
+
+// pub trait FilterFor<C: Container + HasKey> = Accessor<<C as HasKey>::Key, C>;
+
+pub trait Insert {
+	type With<A>;
+}
+
+impl<Key: 'static> HasKey for btreemap_with<Key> {
+	type Key = Key;
+}
+
+
+
+
+
+
 
 #[cfg(test)]
 mod mock;
@@ -1576,6 +1660,66 @@ impl<T: Config> Pallet<T> {
 		Ok(())
 	}
 
+	fn inner_sweep2(lps: &impl Accessor<BTreeMap<T::AccountId, !>>) -> DispatchResult {
+	// fn inner_sweep2(lp_filter: &impl FilterFor<btreemap_with<T::AccountId>>) -> DispatchResult {
+		// Collect to avoid undefined behaviour (See StorageMap::iter_keys documentation).
+		// Note that we read one pool at a time to optimise memory usage.
+		for asset_pair in Pools::<T>::iter_keys().collect::<Vec<_>>() {
+			let mut pool = Pools::<T>::get(asset_pair).unwrap();
+			let mut pool_mutated = false;
+
+			for (lp, range_orders_cache) in lps.iter_key_values_from(&pool.range_orders_cache.clone()) {
+				for (id, range) in range_orders_cache.iter() {
+					pool_mutated = true;
+					Self::inner_update_range_order(
+						&mut pool,
+						&lp,
+						&asset_pair,
+						*id,
+						range.clone(),
+						IncreaseOrDecrease::Decrease(range_orders::Size::Liquidity {
+							liquidity: 0,
+						}),
+						NoOpStatus::Error,
+					)?;
+				}
+			}
+
+			for (lp, assets, limit_orders_cache) in pool.limit_orders_cache
+				.clone()
+				.as_ref()
+				.into_iter()
+				.flat_map(|(assets, limit_orders_cache)| {
+					lps.iter_key_values_from(limit_orders_cache)
+						.map(move |(lp, limit_orders_cache)| (lp, assets, limit_orders_cache))
+					// limit_orders_cache
+					// 	.get(lp)
+					// 	.cloned()
+					// 	.map(|limit_orders_cache| (assets, limit_orders_cache))
+				})
+				.collect::<Vec<_>>()
+			{
+				for (id, tick) in limit_orders_cache {
+					pool_mutated = true;
+					Self::sweep_limit_order(
+						&mut pool,
+						lp,
+						&asset_pair,
+						assets.sell_order(),
+						*id,
+						*tick,
+					)?;
+				}
+			}
+
+			if pool_mutated {
+				Pools::<T>::insert(asset_pair, pool);
+			}
+		}
+
+		Ok(())
+	}
+
 	fn inner_sweep_all() -> DispatchResult {
 		// Collect to avoid undefined behaviour (See StorageMap::iter_keys documentation).
 		// Note that we read one pool at a time to optimise memory usage.
@@ -1606,7 +1750,9 @@ impl<T: Config> Pallet<T> {
 				.as_ref()
 				.into_iter()
 				.flat_map(|(assets, limit_orders_cache)| {
-					limit_orders_cache.iter().map(move |(lp, limit_orders_cache)| (lp, assets, limit_orders_cache))
+					limit_orders_cache
+						.iter()
+						.map(move |(lp, limit_orders_cache)| (lp, assets, limit_orders_cache))
 					// limit_orders_cache
 					// 	.get(lp)
 					// 	.cloned()
