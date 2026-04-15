@@ -1,25 +1,17 @@
-use std::collections::BTreeMap;
-
-use crate::define_empty_struct;
+use sp_std::collections::btree_map::BTreeMap;
 
 pub trait Container {
 	type Of<A>;
 }
 
-pub struct btreemap_with<Key> {
-	key: scale_info::prelude::marker::PhantomData<Key>,
-}
-
-impl<Key: Ord> Container for btreemap_with<Key> {
+impl<Key: Ord> Container for BTreeMap<Key, !> {
 	type Of<A> = BTreeMap<Key, A>;
 }
 
-pub trait IndexedContainer {
-	type Of<Key: Ord>: Container;
+pub trait HasKey {
+	type Key: 'static;
 }
 
-pub struct btreemap; 
-
-impl IndexedContainer for btreemap {
-	type Of<Key: Ord> = btreemap_with<Key>;
+impl<Key: 'static> HasKey for BTreeMap<Key, !> {
+	type Key = Key;
 }

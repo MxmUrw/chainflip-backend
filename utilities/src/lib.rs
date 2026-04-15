@@ -21,6 +21,7 @@
 #![feature(iterator_try_collect)]
 #![feature(decl_macro)]
 #![feature(trait_alias)]
+#![feature(never_type)]
 
 #[cfg(feature = "std")]
 mod with_std;

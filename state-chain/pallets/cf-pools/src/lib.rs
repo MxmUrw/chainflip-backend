@@ -32,6 +32,7 @@ use cf_traits::{
 	impl_pallet_safe_mode, AccountRoleRegistry, BalanceApi, Chainflip, LpOrdersWeightsProvider,
 	LpStatsApi, PoolApi, SwapRequestHandler, SwappingApi,
 };
+use cf_utilities::accessor::Accessor;
 use sp_runtime::Saturating;
 
 use cf_traits::LpRegistration;
@@ -57,85 +58,7 @@ pub mod weights;
 pub use weights::WeightInfo;
 pub mod before_v13;
 
-
 use sp_std::collections::btree_map::BTreeMap;
-
-
-pub trait Container {
-	type Of<A>;
-}
-
-pub struct btreemap_with<Key> {
-	key: scale_info::prelude::marker::PhantomData<Key>,
-}
-
-impl<Key: Ord> Container for btreemap_with<Key> {
-	type Of<A> = BTreeMap<Key, A>;
-}
-
-impl<Key: Ord> Container for BTreeMap<Key, !> {
-	type Of<A> = BTreeMap<Key, A>;
-}
-
-pub trait HasKey {
-	type Key: 'static;
-}
-
-
-impl<Key: 'static> HasKey for BTreeMap<Key, !> {
-	type Key = Key;
-}
-
-
-
-
-
-pub trait Accessor<C: Container + HasKey> {
-	// fn access<'a, A: 'a, B>(
-	// 	&self,
-	// 	c: &'a C::Of<A>,
-	// 	f: impl (Fn(Key, &'a A) -> B) + 'static,
-	// ) -> impl Iterator<Item = B>;
-
-	fn iter_key_values_from<'a, A: 'a>(&self, c: &'a C::Of<A>) -> impl Iterator<Item = (&'a C::Key, &'a A)>;
-}
-
-struct GetEntry<Key>(Key);
-
-impl<Key: Ord + Clone + 'static> Accessor<btreemap_with<Key>> for GetEntry<Key> {
-	fn iter_key_values_from<'a, A: 'a>(
-		&self,
-		c: &'a BTreeMap<Key, A>,
-	) -> impl Iterator<Item = (&'a Key, &'a A)> {
-		c.get_key_value(&self.0).into_iter()
-	}
-}
-
-struct GetAll;
-
-impl<Key: Ord + 'static> Accessor<btreemap_with<Key>> for GetAll {
-	fn iter_key_values_from<'a, A: 'a>(
-		&self,
-		c: &'a BTreeMap<Key, A>,
-	) -> impl Iterator<Item = (&'a Key, &'a A)> {
-		c.iter()
-	}
-}
-
-// pub trait FilterFor<C: Container + HasKey> = Accessor<<C as HasKey>::Key, C>;
-
-pub trait Insert {
-	type With<A>;
-}
-
-impl<Key: 'static> HasKey for btreemap_with<Key> {
-	type Key = Key;
-}
-
-
-
-
-
 
 
 #[cfg(test)]
