@@ -234,3 +234,73 @@ macro_rules! cargo_fmt_ignore {
 		$($tokens)*
 	};
 }
+
+pub macro versioned {
+	(
+		struct $Name:ident {
+			$(
+				$field: ident : $field_ty:ty
+			),*
+		}
+	) => {
+		
+	}
+}
+
+trait Migration<To> {
+	type From;
+}
+
+struct IdentityMigration<X>(std::marker::PhantomData<X>);
+
+impl<X> Migration<X> for IdentityMigration<X> {
+	type From = X;
+}
+
+impl<X> Migration2 for IdentityMigration<X> {
+	type From = X;
+	type To = X;
+}
+
+trait Migration2 {
+	type From;
+	type To;
+}
+
+trait Versions {
+	type Version_2_0;
+	type Version_2_1;
+}
+
+type Source<M: Migration2> = M::From;
+type Target<M: Migration2> = M::To;
+
+trait Migrations<Current>
+{
+	type M1: Migration2<To = Source<Self::M2>> = IdentityMigration<Source<Self::M2>>;
+	type M2: Migration2<To = Source<Self::M3>> = IdentityMigration<Source<Self::M3>>;
+	type M3: Migration2<To = Current> = IdentityMigration<Current>;
+}
+
+struct BigObject {
+
+}
+
+
+// #[allow(non_camel_case_types)]
+// trait Migrations<Current>: 
+// 	Versions<Version_2_0 = <Self::To_2_1 as Migration<Self::Version_2_1>>::From> 
+// {
+// 	type To_2_1: Migration<Self::Version_2_1> = IdentityMigration<Self::Version_2_1>;
+// 	type To_Current: Migration<Current>;
+// }
+
+
+
+struct Test<Migration = ()> {
+	balance: Migration::After<u8>
+}
+
+impl Migration<V_2_2, V_2_3> {
+
+}

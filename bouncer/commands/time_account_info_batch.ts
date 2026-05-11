@@ -1,6 +1,7 @@
 #!/usr/bin/env -S pnpm tsx
 
 import minimist from 'minimist';
+import { writeFileSync } from 'node:fs';
 import { jsonRpc, lpApiEndpoint } from 'shared/json_rpc';
 import { runWithTimeoutAndExit } from 'shared/utils';
 import { globalLogger as logger } from 'shared/utils/logger';
@@ -132,56 +133,48 @@ async function batchJsonRpc<Result>(
   };
 }
 
-async function main(): Promise<void> {
-  const endpoint = String(args.endpoint);
-  const mode = String(args.mode) as BatchMode;
+async function fetchNative(endpoint: string) {
 
-  if (mode !== 'json-rpc' && mode !== 'native') {
-    throw new Error(`Invalid mode: ${mode}. Expected one of: json-rpc, native`);
-  }
+  const request = {
+    jsonrpc: '2.0' as const,
+    id: 1,
+    method: 'cf_accounts_info',
+    params: [],
+  };
 
+  // const payloadBytes = Buffer.byteLength(JSON.stringify(request), 'utf8');
+  logger.info(
+    `Sending native cf_accounts_info request for all accounts`,
+  );
+
+  const batchStart = process.hrtime.bigint();
+  const { result, responseBytes } = await callJsonRpc<unknown[]>(endpoint, request);
+  const batchElapsedMs = elapsedMilliseconds(batchStart);
+
+  logger.info(`Request completed in ${batchElapsedMs.toFixed(2)} ms`);
+  logger.info(`Returned ${result.length} account_info records`);
+  logger.info(`Batch response size: ${responseBytes} bytes`);
+  logger.info(`Average batch time per account: ${(batchElapsedMs / result.length).toFixed(2)} ms`);
+
+  logger.info('Native cf_accounts_info request succeeded');
+
+  writeFileSync(`./account_info-native.json`, JSON.stringify(result) , 'utf-8');
+
+  return;
+}
+
+async function fetchLegacy(endpoint: string, at: string | undefined) {
   logger.info(`Fetching accounts from ${endpoint}`);
   const accountsStart = process.hrtime.bigint();
-  const accounts = (await jsonRpc(logger, 'cf_accounts', [], endpoint)) as unknown as RpcAccountEntry[];
+  const accounts = (await jsonRpc(logger, 'cf_accounts', [at], endpoint)) as unknown as RpcAccountEntry[];
   const accountsElapsedMs = elapsedMilliseconds(accountsStart);
 
   logger.info(`Fetched ${accounts.length} accounts in ${accountsElapsedMs.toFixed(2)} ms`);
-  logger.info(`Using ${mode} account info mode`);
 
   let newCount = Math.floor(accounts.length);
   logger.info(`Requesting data for ${newCount} accounts`);
   let accountIds = accounts.map(([accountId]) => accountId);
-  accountIds = accountIds.slice(0,newCount);
-
-  if (mode === 'native') {
-    const request = {
-      jsonrpc: '2.0' as const,
-      id: 1,
-      method: 'cf_accounts_info',
-      params: [accountIds, true],
-    };
-
-    const payloadBytes = Buffer.byteLength(JSON.stringify(request), 'utf8');
-    logger.info(
-      `Sending native cf_accounts_info request for ${accountIds.length} accounts (${payloadBytes} bytes)`,
-    );
-
-    const batchStart = process.hrtime.bigint();
-    const { result, responseBytes } = await callJsonRpc<unknown[]>(endpoint, request);
-    const batchElapsedMs = elapsedMilliseconds(batchStart);
-
-    logger.info(`Request completed in ${batchElapsedMs.toFixed(2)} ms`);
-    logger.info(`Returned ${result.length}/${accountIds.length} account_info records`);
-    logger.info(`Batch response size: ${responseBytes} bytes`);
-    logger.info(`Average batch time per account: ${(batchElapsedMs / accountIds.length).toFixed(2)} ms`);
-
-    if (result.length !== accountIds.length) {
-      logger.warn(`Expected ${accountIds.length} account_info records but received ${result.length}`);
-    }
-
-    logger.info('Native cf_accounts_info request succeeded');
-    return;
-  }
+  accountIds = accountIds.slice(0, newCount);
 
   const requestById = new Map<number, string>();
   const batchRequests = accounts.map(([accountId], index) => {
@@ -245,6 +238,40 @@ async function main(): Promise<void> {
     }
 
     throw new Error(`Batched cf_account_info request failed for ${errors.length} accounts.`);
+  }
+
+  writeFileSync(`./account_info-${at}.json`, JSON.stringify(responses) , 'utf-8');
+
+  return responses;
+}
+
+async function main(): Promise<void> {
+  const endpoint = String(args.endpoint);
+  const mode = String(args.mode) as BatchMode;
+
+  if (mode !== 'json-rpc' && mode !== 'native') {
+    throw new Error(`Invalid mode: ${mode}. Expected one of: json-rpc, native`);
+  }
+
+  if (mode === 'native') {
+    await fetchNative(endpoint);
+  }
+  if (mode === 'json-rpc') {
+
+    const veryOldResponse = await fetchLegacy(endpoint, undefined);
+
+    // 68 blocks prior
+
+    // const veryOldResponse = await fetchLegacy(endpoint, '0xd624799dc4c56a3a0204ef824e005d8a3cdc22b791a06e03854e7c83ccaae78f');
+
+    // 48 blocks prior
+
+    // const veryOldResponse = await fetchLegacy(endpoint, '0xee9a5b38ab20f96512f266d1a3de3298a5377a0a428a9720dee0ed0214b6f1ba');
+
+    // 20 blocks prior
+    // const oldResponse = await fetchLegacy(endpoint, '0x3042f4b839f6b8a699519de0b46d3cfdcec5fd2b7403b98cc4ebfe25e41f59b7');
+    // const newResponse = await fetchLegacy(endpoint, '0xe1f76def9cefaa5add6c6f9b71f05b4c7d8d4664730dda0cddf59baeec8c9660');
+
   }
 
   logger.info('All cf_account_info responses succeeded');

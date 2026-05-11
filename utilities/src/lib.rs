@@ -22,6 +22,7 @@
 #![feature(decl_macro)]
 #![feature(trait_alias)]
 #![feature(never_type)]
+#![feature(associated_type_defaults)]
 
 #[cfg(feature = "std")]
 mod with_std;

@@ -723,3 +723,18 @@ impl<A> RpcAccountInfoCommonItems<A> {
 		})
 	}
 }
+
+pub trait Encodings {
+	type Balance;
+}
+
+struct RpcLayer;
+struct RuntimeLayer;
+
+impl Encodings for RpcLayer {
+	type Balance = NumberOrHex;
+}
+
+impl Encodings for RuntimeLayer {
+	type Balance = u128;
+}
