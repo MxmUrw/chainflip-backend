@@ -11,6 +11,7 @@ import { DisposableApiPromise, getAssethubApi } from 'shared/utils/substrate';
 import { Logger } from 'shared/utils/logger';
 import { SubmittableExtrinsic } from '@polkadot/api/types';
 import { ISubmittableResult } from '@polkadot/types/types';
+import type { DispatchError, EventRecord } from '@polkadot/types/interfaces/system';
 
 let nextAliceNonce: number | undefined;
 
@@ -31,6 +32,8 @@ const MAX_ATTEMPTS = 5;
 // resubmission was included within a second). So don't watch a submission forever: if it hasn't
 // reached a block by this deadline, give up on it and resubmit.
 const INCLUSION_TIMEOUT_MS = 30_000;
+const FINALIZATION_RETRY_INTERVAL_MS = 30_000;
+const FINALIZED_BLOCK_POLL_INTERVAL_MS = 1_000;
 // Each retry re-signs the same transfer with a higher tip. sr25519 signatures are
 // non-deterministic, so a resubmission is a *replacement* of the (possibly still pooled) previous
 // attempt and needs strictly higher priority to be accepted; without the tip bump a retry against
@@ -186,6 +189,153 @@ export async function submitHubExtrinsic(
   return {
     txHash: '',
   };
+}
+
+type HubExtrinsicResult = { txHash: string; eventData?: unknown };
+
+async function scanFinalizedHubBlocks(
+  assethubApi: DisposableApiPromise,
+  candidateHashes: Set<string>,
+  nextBlockNumber: number,
+): Promise<{ nextBlockNumber: number; finalized?: { txHash: string; events: EventRecord[] } }> {
+  const finalizedHead = await assethubApi.rpc.chain.getFinalizedHead();
+  const finalizedHeader = await assethubApi.rpc.chain.getHeader(finalizedHead);
+  const lastFinalizedBlock = finalizedHeader.number.toNumber();
+  let blockNumber = nextBlockNumber;
+
+  for (; blockNumber <= lastFinalizedBlock; blockNumber++) {
+    const blockHash = await assethubApi.rpc.chain.getBlockHash(blockNumber);
+    const signedBlock = await assethubApi.rpc.chain.getBlock(blockHash);
+    const extrinsicIndex = signedBlock.block.extrinsics.findIndex((candidate) =>
+      candidateHashes.has(candidate.hash.toHex()),
+    );
+
+    if (extrinsicIndex !== -1) {
+      const events = (await (
+        await assethubApi.at(blockHash)
+      ).query.system.events()) as unknown as EventRecord[];
+      return {
+        nextBlockNumber: blockNumber + 1,
+        finalized: {
+          txHash: signedBlock.block.extrinsics[extrinsicIndex].hash.toHex(),
+          events: events.filter(
+            (record) =>
+              record.phase.isApplyExtrinsic &&
+              record.phase.asApplyExtrinsic.toNumber() === extrinsicIndex,
+          ),
+        },
+      };
+    }
+  }
+
+  return { nextBlockNumber: blockNumber };
+}
+
+function decodeFinalizedHubResult(
+  assethubApi: DisposableApiPromise,
+  logger: Logger,
+  extrinsicName: string,
+  finalized: { txHash: string; events: EventRecord[] },
+  expectedEvent?: { pallet: string; name: string },
+): HubExtrinsicResult {
+  const failedEvent = finalized.events.find(
+    ({ event }) => event.section === 'system' && event.method === 'ExtrinsicFailed',
+  );
+  if (failedEvent) {
+    const dispatchError = failedEvent.event.data[0] as unknown as DispatchError;
+    if (dispatchError.isModule) {
+      const { docs, name, section } = assethubApi.registry.findMetaError(dispatchError.asModule);
+      throw new Error(`${section}.${name}: ${docs.join(' ')}`);
+    }
+    throw new Error(`Error: ${dispatchError.toString()}`);
+  }
+  if (
+    !finalized.events.some(
+      ({ event }) => event.section === 'system' && event.method === 'ExtrinsicSuccess',
+    )
+  ) {
+    throw new Error(`Finalized extrinsic ${finalized.txHash} has no system outcome event`);
+  }
+
+  const eventData = expectedEvent
+    ? finalized.events.find(
+        ({ event }) =>
+          event.section === expectedEvent.pallet && event.method === expectedEvent.name,
+      )?.event.data
+    : undefined;
+  if (expectedEvent && eventData === undefined) {
+    logger.warn(
+      `Error: extrinsic ${extrinsicName} submitted successfully, but expected event ${expectedEvent.pallet}.${expectedEvent.name} was not emitted.`,
+    );
+  }
+
+  return expectedEvent ? { txHash: finalized.txHash, eventData } : { txHash: finalized.txHash };
+}
+
+// Alternative implementation: transaction-pool statuses are deliberately ignored. Candidates
+// are submitted with one nonce, and only their presence in finalized blocks determines the result.
+export async function submitHubExtrinsic2(
+  logger: Logger,
+  extrinsic: (api: DisposableApiPromise) => SubmittableExtrinsic<'promise', ISubmittableResult>,
+  extrinsicName: string,
+  expectedEvent?: { pallet: string; name: string },
+): Promise<HubExtrinsicResult> {
+  const alice = await aliceKeyringPair();
+  await using assethubApi = await getAssethubApi();
+  const nonce = await allocateAliceNonce();
+  const candidateHashes = new Set<string>();
+  const startingHead = await assethubApi.rpc.chain.getFinalizedHead();
+  let nextBlockNumber = (await assethubApi.rpc.chain.getHeader(startingHead)).number.toNumber() + 1;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    try {
+      await assethubSigningMutex.runExclusive(async () => {
+        const candidate = extrinsic(assethubApi);
+        await candidate.signAsync(alice, { nonce, tip: attempt * TIP_STEP });
+        candidateHashes.add(candidate.hash.toHex());
+        await candidate.send();
+      });
+    } catch (error) {
+      lastError = error;
+      logger.warn(
+        `Error submitting extrinsic ${extrinsicName} candidate ${attempt + 1} (nonce ${nonce}): ${error}`,
+      );
+    }
+
+    const retryAt = Date.now() + FINALIZATION_RETRY_INTERVAL_MS;
+    while (Date.now() < retryAt) {
+      let finalized: { txHash: string; events: EventRecord[] } | undefined;
+      try {
+        const scan = await scanFinalizedHubBlocks(assethubApi, candidateHashes, nextBlockNumber);
+        nextBlockNumber = scan.nextBlockNumber;
+        finalized = scan.finalized;
+      } catch (error) {
+        lastError = error;
+        logger.warn(`Error scanning finalized Asset Hub blocks for ${extrinsicName}: ${error}`);
+      }
+      if (finalized) {
+        return decodeFinalizedHubResult(
+          assethubApi,
+          logger,
+          extrinsicName,
+          finalized,
+          expectedEvent,
+        );
+      }
+
+      const timeUntilRetry = retryAt - Date.now();
+      if (timeUntilRetry > 0) {
+        await sleep(Math.min(FINALIZED_BLOCK_POLL_INTERVAL_MS, timeUntilRetry));
+      }
+    }
+  }
+
+  await fillNonceGap(logger, nonce);
+  throw new Error(
+    `Extrinsic ${extrinsicName} did not finalize after ${MAX_ATTEMPTS} candidates (nonce ${nonce})`,
+    { cause: lastError },
+  );
 }
 
 export async function sendHubAsset(
